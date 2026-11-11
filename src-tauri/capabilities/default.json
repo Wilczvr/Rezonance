@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default Rezonance desktop window permissions without shell or arbitrary filesystem access.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

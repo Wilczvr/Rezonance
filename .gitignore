@@ -1,0 +1,48 @@
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Node / Vite / Svelte / TypeScript
+node_modules/
+dist/
+dist-ssr/
+.vite/
+.svelte-kit/
+*.local
+*.tsbuildinfo
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Rust / Tauri
+target/
+**/*.rs.bk
+src-tauri/gen/
+src-tauri/WixTools/
+
+# Runtime database & desktop session
+.data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+desktop.session
+
+# Editors & OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

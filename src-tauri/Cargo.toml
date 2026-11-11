@@ -1,0 +1,23 @@
+[package]
+name = "rezonance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rezonance — Find what Resonates."
+
+[lib]
+name = "rezonance_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+rezonance-server = { path = "../server" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["sync"] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

@@ -1,0 +1,10 @@
+[workspace]
+members = ["server", "src-tauri"]
+resolver = "2"
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+authors = ["Rezonance"]
+license = "MIT"
+description = "Rezonance — Find what Resonates."
