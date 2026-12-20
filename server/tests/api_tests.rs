@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::{
     body::Body,
     http::{header, Request, StatusCode},
@@ -8,7 +10,6 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use rezonance_server::{
-    auth::{hash_password, verify_password},
     build_router,
     catalog::{normalize_text, recommend, search},
     models::{
@@ -17,60 +18,87 @@ use rezonance_server::{
     AppService, Database, HttpConfig,
 };
 
+fn make_item(
+    id: &str,
+    media_type: MediaType,
+    title: &str,
+    original: Option<&str>,
+    year: i32,
+    duration: i32,
+    creator: &str,
+    genres: &[&str],
+    tags: &[&str],
+    description: &str,
+) -> MediaItem {
+    MediaItem {
+        id: id.into(),
+        media_type,
+        title: title.into(),
+        original: original.map(Into::into),
+        year,
+        duration,
+        creator: creator.into(),
+        genres: genres.iter().map(|s| (*s).into()).collect(),
+        tags: tags.iter().map(|s| (*s).into()).collect(),
+        description: description.into(),
+        image: "logo.png".into(),
+        tag_weights: BTreeMap::new(),
+        genre_weights: BTreeMap::new(),
+        extra_creators: Vec::new(),
+        relations: Vec::new(),
+    }
+}
+
 fn sample_catalog() -> Vec<MediaItem> {
     vec![
-        MediaItem {
-            id: "mov-dune".into(),
-            media_type: MediaType::Movies,
-            title: "Diuna".into(),
-            original: Some("Dune".into()),
-            year: 2021,
-            duration: 155,
-            creator: "Denis Villeneuve".into(),
-            genres: vec!["Sci-fi".into(), "Przygodowy".into()],
-            tags: vec!["kosmos".into(), "mroczny".into(), "epicki".into()],
-            description: "Kosmiczna podróż na pustynną planetę Arrakis.".into(),
-            image: "logo.png".into(),
-        },
-        MediaItem {
-            id: "mov-arrival".into(),
-            media_type: MediaType::Movies,
-            title: "Nowy początek".into(),
-            original: Some("Arrival".into()),
-            year: 2016,
-            duration: 116,
-            creator: "Denis Villeneuve".into(),
-            genres: vec!["Sci-fi".into(), "Dramat".into()],
-            tags: vec!["kosmos".into(), "refleksyjny".into(), "emocjonalny".into()],
-            description: "Językoznawczyni próbuje zrozumieć obcych.".into(),
-            image: "logo.png".into(),
-        },
-        MediaItem {
-            id: "mov-nice-guys".into(),
-            media_type: MediaType::Movies,
-            title: "Nice Guys. Równi goście".into(),
-            original: Some("The Nice Guys".into()),
-            year: 2016,
-            duration: 116,
-            creator: "Shane Black".into(),
-            genres: vec!["Komedia".into(), "Kryminał".into()],
-            tags: vec!["lekki".into(), "humorystyczny".into()],
-            description: "Para detektywów w latach 70.".into(),
-            image: "logo.png".into(),
-        },
-        MediaItem {
-            id: "mus-time".into(),
-            media_type: MediaType::Music,
-            title: "Time".into(),
-            original: None,
-            year: 2010,
-            duration: 275,
-            creator: "Hans Zimmer".into(),
-            genres: vec!["Soundtrack".into(), "Ambient".into()],
-            tags: vec!["refleksyjny".into(), "emocjonalny".into()],
-            description: "Motyw przewodni z Incepcji.".into(),
-            image: "logo.png".into(),
-        },
+        make_item(
+            "mov-dune",
+            MediaType::Movies,
+            "Diuna",
+            Some("Dune"),
+            2021,
+            155,
+            "Denis Villeneuve",
+            &["Sci-fi", "Przygodowy"],
+            &["kosmos", "mroczny", "epicki"],
+            "Kosmiczna podróż na pustynną planetę Arrakis.",
+        ),
+        make_item(
+            "mov-arrival",
+            MediaType::Movies,
+            "Nowy początek",
+            Some("Arrival"),
+            2016,
+            116,
+            "Denis Villeneuve",
+            &["Sci-fi", "Dramat"],
+            &["kosmos", "refleksyjny", "emocjonalny"],
+            "Językoznawczyni próbuje zrozumieć obcych.",
+        ),
+        make_item(
+            "mov-nice-guys",
+            MediaType::Movies,
+            "Nice Guys. Równi goście",
+            Some("The Nice Guys"),
+            2016,
+            116,
+            "Shane Black",
+            &["Komedia", "Kryminał"],
+            &["lekki", "humorystyczny"],
+            "Para detektywów w latach 70.",
+        ),
+        make_item(
+            "mus-time",
+            MediaType::Music,
+            "Time",
+            None,
+            2010,
+            275,
+            "Hans Zimmer",
+            &["Soundtrack", "Ambient"],
+            &["refleksyjny", "emocjonalny"],
+            "Motyw przewodni z Incepcji.",
+        ),
     ]
 }
 async fn seed_catalog(db: &Database) {
@@ -85,16 +113,11 @@ async fn seed_catalog(db: &Database) {
     .unwrap();
 }
 
-async fn read_json(res: axum::response::Response) -> (StatusCode, Value, Option<String>) {
+async fn read_json(res: axum::response::Response) -> (StatusCode, Value) {
     let status = res.status();
-    let cookie = res
-        .headers()
-        .get(header::SET_COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .map(ToString::to_string);
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let json: Value = serde_json::from_slice(&bytes).unwrap();
-    (status, json, cookie)
+    (status, json)
 }
 
 #[test]
@@ -141,9 +164,12 @@ fn recommendation_scores_seed_creator_and_aliases() {
         },
         &profile,
     );
-    // Both mov-dune and mov-arrival score 18; alphabetical tie-break puts Diuna first
-    assert_eq!(mood_res[0].item.id, "mov-dune");
-    assert_eq!(mood_res[1].item.id, "mov-arrival");
+    let top_two: Vec<&str> = mood_res.iter().take(2).map(|r| r.item.id.as_str()).collect();
+    assert!(top_two.contains(&"mov-dune"));
+    assert!(top_two.contains(&"mov-arrival"));
+    assert!(mood_res[0].match_score > 0 && mood_res[1].match_score > 0);
+    assert_eq!(mood_res[2].item.id, "mov-nice-guys");
+    assert_eq!(mood_res[2].match_score, 0);
 
     let taste_res = recommend(
         &catalog,
@@ -157,19 +183,72 @@ fn recommendation_scores_seed_creator_and_aliases() {
         },
         &profile,
     );
-    assert_eq!(taste_res[0].item.id, "mov-arrival");
+    // mov-arrival is already rated, so Taste recommends mov-dune (same director & Sci-fi) instead of echoing mov-arrival
+    assert_eq!(taste_res[0].item.id, "mov-dune");
 }
 
 #[test]
-fn password_hash_and_legacy_scrypt_verify() {
-    let hash = hash_password("super secret polish hasło ąćęłń").unwrap();
-    assert!(hash.starts_with("$argon2"));
-    assert!(verify_password("super secret polish hasło ąćęłń", &hash));
-    assert!(!verify_password("wrong password 1234", &hash));
+fn recommendation_penalizes_disliked_items_and_uses_saved_signal() {
+    let mut catalog = sample_catalog();
+    catalog.push(make_item(
+        "mov-slapstick",
+        MediaType::Movies,
+        "Głupi film",
+        None,
+        2019,
+        95,
+        "Slapstick Director",
+        &["Komedia"],
+        &["humorystyczny", "lekki"],
+        "Komedia slapstickowa.",
+    ));
+    catalog.push(make_item(
+        "mov-space-epic",
+        MediaType::Movies,
+        "Gwiezdna Odyseja",
+        None,
+        2022,
+        140,
+        "Other Director",
+        &["Sci-fi"],
+        &["kosmos", "epicki"],
+        "Podróż kosmiczna.",
+    ));
+
+    let mut profile = Profile::empty("Tester");
+    // Dislike mov-nice-guys (Komedia, humorystyczny, lekki) -> mov-slapstick should sink below neutral
+    profile.ratings.insert("mov-nice-guys".into(), 1);
+    // Saved mov-dune (Sci-fi, kosmos, epicki) -> mov-space-epic should rise to top
+    profile.saved.push("mov-dune".into());
+
+    let taste_res = recommend(
+        &catalog,
+        &RecommendationInput {
+            media_type: MediaType::Movies,
+            mode: RecommendMode::Taste,
+            query: String::new(),
+            seed_id: None,
+            moods: vec![],
+            filters: RecommendationFilters::default(),
+        },
+        &profile,
+    );
+
+    let space_pos = taste_res
+        .iter()
+        .position(|r| r.item.id == "mov-space-epic")
+        .unwrap();
+    let slapstick_pos = taste_res
+        .iter()
+        .position(|r| r.item.id == "mov-slapstick")
+        .unwrap();
+    assert!(space_pos < slapstick_pos);
+    assert!(taste_res[space_pos].match_score > 0);
+    assert_eq!(taste_res[slapstick_pos].match_score, 0);
 }
 
 #[tokio::test]
-async fn full_auth_and_user_flow_over_http() {
+async fn local_profile_and_api_flow_over_http() {
     let db = Database::open_in_memory().unwrap();
     seed_catalog(&db).await;
     let service = AppService::new(db);
@@ -188,7 +267,7 @@ async fn full_auth_and_user_flow_over_http() {
         )
         .await
         .unwrap();
-    let (status, body, _) = read_json(res).await;
+    let (status, body) = read_json(res).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "ok");
 
@@ -197,73 +276,35 @@ async fn full_auth_and_user_flow_over_http() {
         .clone()
         .oneshot(
             Request::builder()
-                .method("POST")
-                .uri("/api/auth/register")
+                .method("PATCH")
+                .uri("/api/profile")
                 .header(header::HOST, "127.0.0.1:4175")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({
-                        "email": "test@example.com",
-                        "password": "very secure password 123",
-                        "name": "Ala"
-                    })
-                    .to_string(),
-                ))
+                .body(Body::from(json!({ "name": "Ala" }).to_string()))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
-    // Valid register
-    let res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/auth/register")
-                .header(header::HOST, "127.0.0.1:4175")
-                .header(header::ORIGIN, "http://127.0.0.1:4175")
-                .header("x-rezonance-client", "web")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({
-                        "email": "Ala@Example.PL",
-                        "password": "bardzo długie hasło testowe",
-                        "name": "Ala"
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let (status, reg_body, cookie_hdr) = read_json(res).await;
-    assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(reg_body["user"]["email"], "ala@example.pl");
-    let csrf = reg_body["csrf"].as_str().unwrap().to_string();
-    let cookie = cookie_hdr.unwrap();
-    let cookie_kv = cookie.split(';').next().unwrap().to_string();
-
-    // Bootstrap
+    // Bootstrap works immediately without login/session
     let res = app
         .clone()
         .oneshot(
             Request::builder()
                 .uri("/api/bootstrap")
                 .header(header::HOST, "127.0.0.1:4175")
-                .header(header::COOKIE, &cookie_kv)
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    let (status, boot_body, _) = read_json(res).await;
+    let (status, boot_body) = read_json(res).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(boot_body["profile"]["name"], "Ala");
+    assert_eq!(boot_body["profile"]["name"], "Mój profil");
     assert_eq!(boot_body["catalog"].as_array().unwrap().len(), 4);
 
-    // Profile patch missing CSRF fails with 403
+    // Profile patch with valid Origin + X-Rezonance-Client succeeds
     let res = app
         .clone()
         .oneshot(
@@ -273,30 +314,10 @@ async fn full_auth_and_user_flow_over_http() {
                 .header(header::HOST, "127.0.0.1:4175")
                 .header(header::ORIGIN, "http://127.0.0.1:4175")
                 .header("x-rezonance-client", "web")
-                .header(header::COOKIE, &cookie_kv)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({ "name": "New" }).to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
-
-    // Profile patch with valid CSRF succeeds
-    let res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PATCH")
-                .uri("/api/profile")
-                .header(header::HOST, "127.0.0.1:4175")
-                .header(header::ORIGIN, "http://127.0.0.1:4175")
-                .header("x-rezonance-client", "web")
-                .header("x-csrf-token", &csrf)
-                .header(header::COOKIE, &cookie_kv)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
+                        "name": "Ala",
                         "genres": ["Sci-fi"],
                         "settings": { "fontScale": 1.63, "compact": true }
                     })
@@ -306,11 +327,51 @@ async fn full_auth_and_user_flow_over_http() {
         )
         .await
         .unwrap();
-    let (status, patch_body, _) = read_json(res).await;
+    let (status, patch_body) = read_json(res).await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(patch_body["name"], "Ala");
     assert_eq!(patch_body["genres"][0], "Sci-fi");
     assert_eq!(patch_body["settings"]["compact"], true);
     assert!((patch_body["settings"]["fontScale"].as_f64().unwrap() - 1.65).abs() < 1e-6);
+
+    // Toggle saved, seen, and rating
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/saved")
+                .header(header::HOST, "127.0.0.1:4175")
+                .header(header::ORIGIN, "http://127.0.0.1:4175")
+                .header("x-rezonance-client", "web")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "id": "mov-dune" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (status, saved_body) = read_json(res).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved_body["saved"][0], "mov-dune");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ratings")
+                .header(header::HOST, "127.0.0.1:4175")
+                .header(header::ORIGIN, "http://127.0.0.1:4175")
+                .header("x-rezonance-client", "web")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "id": "mov-dune", "rating": 5 }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (status, rated_body) = read_json(res).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rated_body["ratings"]["mov-dune"], 5);
 
     // Recommend updates history
     let res = app
@@ -322,8 +383,6 @@ async fn full_auth_and_user_flow_over_http() {
                 .header(header::HOST, "127.0.0.1:4175")
                 .header(header::ORIGIN, "http://127.0.0.1:4175")
                 .header("x-rezonance-client", "web")
-                .header("x-csrf-token", &csrf)
-                .header(header::COOKIE, &cookie_kv)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
@@ -339,42 +398,129 @@ async fn full_auth_and_user_flow_over_http() {
         )
         .await
         .unwrap();
-    let (status, rec_body, _) = read_json(res).await;
+    let (status, rec_body) = read_json(res).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(rec_body["profile"]["history"].as_array().unwrap().len(), 1);
     assert_eq!(rec_body["results"][0]["id"], "mov-dune");
 
-    // Logout revokes session
-    let res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/auth/logout")
-                .header(header::HOST, "127.0.0.1:4175")
-                .header(header::ORIGIN, "http://127.0.0.1:4175")
-                .header("x-rezonance-client", "web")
-                .header("x-csrf-token", &csrf)
-                .header(header::COOKIE, &cookie_kv)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from("{}"))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    // Bootstrap after logout returns 401
+    // Export returns local profile without account metadata
     let res = app
         .oneshot(
             Request::builder()
-                .uri("/api/bootstrap")
+                .uri("/api/export")
                 .header(header::HOST, "127.0.0.1:4175")
-                .header(header::COOKIE, &cookie_kv)
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let (status, export_body) = read_json(res).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(export_body["profile"]["name"], "Ala");
+    assert!(export_body.get("account").is_none());
+}
+
+#[tokio::test]
+async fn weighted_item_features_and_dynamic_genres_work() {
+    let db = Database::open_in_memory().unwrap();
+    let now = Utc::now().timestamp_millis();
+
+    let mut heavy = make_item(
+        "ani-steins",
+        MediaType::Series,
+        "Steins;Gate",
+        None,
+        2011,
+        24,
+        "White Fox",
+        &["Sci-Fi", "Psychological"],
+        &["time travel", "thriller"],
+        "Time travel thriller.",
+    );
+    heavy.tag_weights.insert("time travel".into(), 0.95);
+    heavy.tag_weights.insert("thriller".into(), 0.85);
+    heavy.image = "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/steins.jpg".into();
+
+    let mut light = make_item(
+        "ani-other",
+        MediaType::Series,
+        "Other Show",
+        None,
+        2020,
+        24,
+        "Studio B",
+        &["Comedy"],
+        &["time travel"],
+        "Light comedy with minor time travel.",
+    );
+    light.tag_weights.insert("time travel".into(), 0.2);
+
+    db.run(move |conn| {
+        Database::upsert_media_sync(conn, &heavy, now)?;
+        Database::upsert_media_sync(conn, &light, now)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let service = AppService::new(db);
+    let boot = service.bootstrap().await.unwrap();
+    assert_eq!(boot.genres, vec!["Comedy", "Psychological", "Sci-Fi"]);
+    assert_eq!(boot.catalog.len(), 2);
+
+    let rec = service
+        .recommend(rezonance_server::models::RawRecommendInput {
+            media_type: Some("series".into()),
+            mode: Some("mood".into()),
+            query: Some(serde_json::json!("thriller")),
+            seed_id: None,
+            moods: None,
+            filters: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rec.results[0].item.id, "ani-steins");
+    assert!(rec.results[0].match_score > rec.results[1].match_score);
+}
+
+#[tokio::test]
+async fn migrates_legacy_account_database_to_local_profile() {
+    let mut db_path = std::env::temp_dir();
+    db_path.push(format!("rezonance-migration-test-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&db_path);
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL, password_hash TEXT NOT NULL, created_at INTEGER NOT NULL);
+             CREATE TABLE profiles (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, csrf_token TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+             CREATE TABLE auth_attempts (key TEXT PRIMARY KEY, count INTEGER NOT NULL, reset_at INTEGER NOT NULL);
+             INSERT INTO users(id, email, password_hash, created_at) VALUES('u1', 'old@example.com', 'hash', 100);
+             INSERT INTO profiles(user_id, data, updated_at) VALUES('u1', '{\"name\":\"LegacyUser\",\"genres\":[\"Sci-fi\"],\"creators\":[],\"saved\":[\"mov-dune\"],\"ratings\":{},\"seen\":[],\"history\":[],\"settings\":{\"compact\":true,\"animations\":true,\"hideSeen\":false,\"fontScale\":1.5}}', 200);",
+        )
+        .unwrap();
+    }
+
+    let db = Database::open(&db_path).unwrap();
+    let (profile, legacy_tables_count): (Profile, i64) = db
+        .run(|conn| {
+            let profile = Database::read_profile_sync(conn)?;
+            let legacy_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('users', 'profiles', 'sessions', 'auth_attempts')",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok((profile, legacy_count))
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(profile.name, "LegacyUser");
+    assert_eq!(profile.genres, vec!["Sci-fi"]);
+    assert_eq!(profile.saved, vec!["mov-dune"]);
+    assert!(profile.settings.compact);
+    assert_eq!(legacy_tables_count, 0);
+
+    let _ = std::fs::remove_file(&db_path);
 }

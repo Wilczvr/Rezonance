@@ -6,15 +6,9 @@ use commands::DesktopState;
 use rezonance_server::{AppService, Database};
 use tauri::Manager;
 
-fn resolve_data_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf), Box<dyn std::error::Error>> {
+fn resolve_db_path(app: &tauri::AppHandle) -> Result<PathBuf, Box<dyn std::error::Error>> {
     if let Ok(explicit_db) = std::env::var("REZONANCE_DATABASE") {
-        let db_path = PathBuf::from(explicit_db);
-        let token_path = db_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| p.join("desktop.session"))
-            .unwrap_or_else(|| PathBuf::from(".data/desktop.session"));
-        return Ok((db_path, token_path));
+        return Ok(PathBuf::from(explicit_db));
     }
 
     if cfg!(debug_assertions) {
@@ -24,34 +18,24 @@ fn resolve_data_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf), Box<
         } else {
             cwd.join(".data")
         };
-        return Ok((
-            base_dir.join("rezonance.sqlite"),
-            base_dir.join("desktop.session"),
-        ));
+        return Ok(base_dir.join("rezonance.sqlite"));
     }
 
     let app_dir = app.path().app_data_dir()?;
-    Ok((
-        app_dir.join("rezonance.sqlite"),
-        app_dir.join("desktop.session"),
-    ))
+    Ok(app_dir.join("rezonance.sqlite"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let (db_path, token_path) = resolve_data_paths(app.handle())?;
+            let db_path = resolve_db_path(app.handle())?;
             let db = Database::open(&db_path)?;
             let service = AppService::new(db);
-            app.manage(DesktopState::new(service, token_path));
+            app.manage(DesktopState::new(service));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::auth_session,
-            commands::auth_register,
-            commands::auth_login,
-            commands::auth_logout,
             commands::bootstrap,
             commands::search_catalog,
             commands::get_history,
@@ -61,6 +45,7 @@ pub fn run() {
             commands::toggle_seen,
             commands::rate_item,
             commands::recommend_items,
+            commands::import_anilist,
         ])
         .run(tauri::generate_context!())
         .expect("Failed to launch Rezonance");

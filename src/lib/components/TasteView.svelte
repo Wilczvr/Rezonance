@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
   import StarRating from "./StarRating.svelte";
-  import { asset } from "../api";
+  import { asset, fallbackCover } from "../api";
   import { i18n } from "../i18n/index.svelte";
   import { store } from "../state/app.svelte";
   import type { MediaItem } from "../types";
@@ -52,6 +52,13 @@
     store.go("discover");
     await store.generate(true);
   }
+  let stats = $derived([
+    { icon: "sliders", value: store.profile?.genres.length ?? 0, labelKey: "taste.statGenres" },
+    { icon: "star", value: ratedEntries.length, labelKey: "taste.statRated" },
+    { icon: "bookmark", value: store.profile?.saved.length ?? 0, labelKey: "taste.statSaved" },
+    { icon: "check", value: store.profile?.seen.length ?? 0, labelKey: "taste.statSeen" },
+    { icon: "grid", value: store.data?.catalog.length ?? 0, labelKey: "taste.statCatalog" },
+  ]);
 </script>
 
 <section class="mb-7">
@@ -66,42 +73,20 @@
   </p>
 </section>
 
-<div class="mb-[27px] grid grid-cols-3 gap-4 max-[560px]:grid-cols-1 max-[560px]:gap-[10px]">
-  <div class="flex min-w-0 items-center gap-[15px] rounded-[12px] border border-[#2f2339] bg-gradient-to-br from-[#211628] to-[#131018] px-[22px] py-[19px] max-[1050px]:gap-[10px] max-[1050px]:p-4 max-[560px]:p-[17px]">
-    <Icon name="sliders" class="h-[23px] w-[23px] text-[#a882c6] max-[560px]:h-[25px] max-[560px]:w-[25px]" />
-    <div>
-      <strong class="text-[1.643rem] tracking-[-1px] max-[1050px]:text-[1.428rem] max-[560px]:text-[1.3rem]">
-        {store.profile?.genres.length ?? 0}
-      </strong>
-      <span class="mt-[3px] block text-[0.714rem] leading-[1.7] text-[#9984ab] max-[560px]:text-[0.65rem]">
-        {i18n.t("taste.statGenres")}
-      </span>
+<div class="mb-[27px] grid grid-cols-5 gap-4 max-[1150px]:grid-cols-3 max-[680px]:grid-cols-2 max-[480px]:grid-cols-1 max-[560px]:gap-[10px]">
+  {#each stats as stat (stat.labelKey)}
+    <div class="flex min-w-0 items-center gap-[15px] rounded-[12px] border border-[#2f2339] bg-gradient-to-br from-[#211628] to-[#131018] px-[22px] py-[19px] max-[1050px]:gap-[10px] max-[1050px]:p-4 max-[560px]:p-[17px]">
+      <Icon name={stat.icon} class="h-[23px] w-[23px] shrink-0 text-[#a882c6] max-[560px]:h-[25px] max-[560px]:w-[25px]" />
+      <div>
+        <strong class="text-[1.643rem] tracking-[-1px] max-[1050px]:text-[1.428rem] max-[560px]:text-[1.3rem]">
+          {stat.value}
+        </strong>
+        <span class="mt-[3px] block text-[0.714rem] leading-[1.7] text-[#9984ab] max-[560px]:text-[0.65rem]">
+          {i18n.t(stat.labelKey)}
+        </span>
+      </div>
     </div>
-  </div>
-
-  <div class="flex min-w-0 items-center gap-[15px] rounded-[12px] border border-[#2f2339] bg-gradient-to-br from-[#211628] to-[#131018] px-[22px] py-[19px] max-[1050px]:gap-[10px] max-[1050px]:p-4 max-[560px]:p-[17px]">
-    <Icon name="star" class="h-[23px] w-[23px] text-[#a882c6] max-[560px]:h-[25px] max-[560px]:w-[25px]" />
-    <div>
-      <strong class="text-[1.643rem] tracking-[-1px] max-[1050px]:text-[1.428rem] max-[560px]:text-[1.3rem]">
-        {ratedEntries.length}
-      </strong>
-      <span class="mt-[3px] block text-[0.714rem] leading-[1.7] text-[#9984ab] max-[560px]:text-[0.65rem]">
-        {i18n.t("taste.statRated")}
-      </span>
-    </div>
-  </div>
-
-  <div class="flex min-w-0 items-center gap-[15px] rounded-[12px] border border-[#2f2339] bg-gradient-to-br from-[#211628] to-[#131018] px-[22px] py-[19px] max-[1050px]:gap-[10px] max-[1050px]:p-4 max-[560px]:p-[17px]">
-    <Icon name="bookmark" class="h-[23px] w-[23px] text-[#a882c6] max-[560px]:h-[25px] max-[560px]:w-[25px]" />
-    <div>
-      <strong class="text-[1.643rem] tracking-[-1px] max-[1050px]:text-[1.428rem] max-[560px]:text-[1.3rem]">
-        {store.profile?.saved.length ?? 0}
-      </strong>
-      <span class="mt-[3px] block text-[0.714rem] leading-[1.7] text-[#9984ab] max-[560px]:text-[0.65rem]">
-        {i18n.t("taste.statSaved")}
-      </span>
-    </div>
-  </div>
+  {/each}
 </div>
 
 <div class="grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] items-start gap-[22px] max-[1200px]:grid-cols-1">
@@ -242,6 +227,7 @@
               <img
                 src={asset(entry.item.image)}
                 alt=""
+                onerror={fallbackCover}
                 class="h-[47px] w-[34px] rounded-[4px] object-cover"
               />
               <div class="min-w-0 flex-1">

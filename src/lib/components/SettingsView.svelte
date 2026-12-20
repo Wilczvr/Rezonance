@@ -7,6 +7,8 @@
 
   let profileName = $state(store.profile?.name ?? "");
   let sliderPct = $state(Math.round((store.profile?.settings.fontScale ?? 1.5) * 100));
+  let anilistUsername = $state("");
+  let importingAnilist = $state(false);
 
   $effect(() => {
     if (store.profile) {
@@ -90,11 +92,24 @@
     }
   }
 
-  async function logout() {
+  async function importFromAnilist(e: SubmitEvent) {
+    e.preventDefault();
+    const trimmed = anilistUsername.trim();
+    if (!trimmed || importingAnilist) return;
+    importingAnilist = true;
     try {
-      await store.logout();
+      const res = await store.importAnilist(trimmed);
+      store.toast(
+        i18n.t("settings.toastAnilistImported", {
+          count: res.importedCount,
+          rated: res.ratedCount,
+        }),
+      );
+      anilistUsername = "";
     } catch (err) {
       store.toast(i18n.formatError(err), true);
+    } finally {
+      importingAnilist = false;
     }
   }
 </script>
@@ -119,14 +134,7 @@
         {i18n.t("settings.accountTitle")}
       </h2>
 
-      <div class="grid gap-2 border-b border-[#32243c] py-4">
-        <span class="text-[0.714rem] text-[#9c90ad]">{i18n.t("settings.loginEmailLabel")}</span>
-        <strong class="overflow-wrap-anywhere text-[0.78rem] font-medium text-[#d9c2e9]">
-          {store.data?.user.email ?? ""}
-        </strong>
-      </div>
-
-      <form class="mt-5 flex flex-wrap items-end gap-[10px]" onsubmit={saveName}>
+      <form class="mt-4 flex flex-wrap items-end gap-[10px]" onsubmit={saveName}>
         <div class="grid min-w-[180px] flex-1 gap-[7px]">
           <label for="profile-name" class="text-[0.714rem] text-[#9c90ad]">
             {i18n.t("settings.profileNameLabel")}
@@ -273,6 +281,30 @@
       <div class="flex flex-wrap items-center justify-between gap-5 border-b border-[#302039] py-[18px]">
         <div class="min-w-0">
           <h3 class="text-[0.857rem] font-semibold max-[560px]:text-[0.8rem]">
+            {i18n.t("settings.anilistTitle")}
+          </h3>
+          <p class="mt-[5px] text-[0.785rem] leading-[1.85] text-[#957ca3] max-[560px]:text-[0.68rem]">
+            {i18n.t("settings.anilistDesc")}
+          </p>
+        </div>
+        <form class="flex flex-wrap items-center gap-[10px]" onsubmit={importFromAnilist}>
+          <input
+            type="text"
+            bind:value={anilistUsername}
+            maxlength="64"
+            required
+            placeholder={i18n.t("settings.anilistPlaceholder")}
+            class="w-[180px] rounded-[7px] p-[10px] text-[0.8rem]"
+          />
+          <button type="submit" class="secondary-button" disabled={importingAnilist}>
+            {i18n.t(importingAnilist ? "settings.anilistImporting" : "settings.anilistButton")}
+          </button>
+        </form>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-5 py-[18px]">
+        <div class="min-w-0">
+          <h3 class="text-[0.857rem] font-semibold max-[560px]:text-[0.8rem]">
             {i18n.t("settings.exportTitle")}
           </h3>
           <p class="mt-[5px] text-[0.785rem] leading-[1.85] text-[#957ca3] max-[560px]:text-[0.68rem]">
@@ -282,20 +314,6 @@
         <button type="button" class="secondary-button" onclick={exportData}>
           <Icon name="download" class="h-[14px] w-[14px]" />
           {i18n.t("settings.exportButton")}
-        </button>
-      </div>
-
-      <div class="flex flex-wrap items-center justify-between gap-5 py-[18px]">
-        <div class="min-w-0">
-          <h3 class="text-[0.857rem] font-semibold max-[560px]:text-[0.8rem]">
-            {i18n.t("settings.logoutTitle")}
-          </h3>
-          <p class="mt-[5px] text-[0.785rem] leading-[1.85] text-[#957ca3] max-[560px]:text-[0.68rem]">
-            {i18n.t("settings.logoutDesc")}
-          </p>
-        </div>
-        <button type="button" class="secondary-button" onclick={logout}>
-          {i18n.t("settings.logoutButton")}
         </button>
       </div>
     </section>

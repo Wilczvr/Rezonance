@@ -1,28 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const GENRES: &[&str] = &[
-    "Sci-fi",
-    "Thriller",
-    "Dramat",
-    "Komedia",
-    "Horror",
-    "Akcja",
-    "Przygodowy",
-    "Kryminał",
-    "Sportowy",
-    "Muzyczny",
-    "Elektronika",
-    "Rock",
-    "Pop",
-    "Indie",
-    "Ambient",
-    "Soundtrack",
-    "Synthpop",
-    "Trip-hop",
-    "Hip-hop",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MediaType {
@@ -67,23 +45,14 @@ pub struct MediaItem {
     pub tags: Vec<String>,
     pub description: String,
     pub image: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PublicUser {
-    pub id: String,
-    pub email: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<i64>,
-}
-
-#[derive(Debug, Clone)]
-pub struct SessionRecord {
-    pub token_hash: String,
-    pub user_id: String,
-    pub email: String,
-    pub csrf_token: String,
+    #[serde(skip)]
+    pub tag_weights: BTreeMap<String, f64>,
+    #[serde(skip)]
+    pub genre_weights: BTreeMap<String, f64>,
+    #[serde(skip)]
+    pub extra_creators: Vec<String>,
+    #[serde(skip)]
+    pub relations: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -249,21 +218,6 @@ pub struct RawRecommendInput {
     pub filters: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RegisterInput {
-    pub email: Option<String>,
-    pub password: Option<String>,
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LoginInput {
-    pub email: Option<String>,
-    pub password: Option<String>,
-}
-
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatch {
@@ -294,16 +248,20 @@ pub struct RateInput {
     pub rating: serde_json::Value,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct AuthResponse {
-    pub user: PublicUser,
-    pub csrf: String,
+#[derive(Debug, Clone, Deserialize)]
+pub struct AniListImportInput {
+    pub username: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct SessionResponse {
-    pub user: Option<PublicUser>,
-    pub csrf: Option<String>,
+#[serde(rename_all = "camelCase")]
+pub struct AniListImportResponse {
+    pub profile: Profile,
+    pub imported_count: usize,
+    pub added_items: usize,
+    pub rated_count: usize,
+    pub saved_count: usize,
+    pub seen_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -311,8 +269,7 @@ pub struct SessionResponse {
 pub struct BootstrapResponse {
     pub catalog: Vec<MediaItem>,
     pub profile: Profile,
-    pub user: PublicUser,
-    pub genres: Vec<&'static str>,
+    pub genres: Vec<String>,
     pub creators: Vec<String>,
     pub recommendations: Vec<RecommendedItem>,
 }
@@ -330,7 +287,6 @@ pub struct ExportResponse {
     pub application: &'static str,
     pub version: u32,
     pub exported_at: String,
-    pub account: PublicUser,
     pub profile: Profile,
 }
 

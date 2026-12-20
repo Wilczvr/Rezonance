@@ -42,7 +42,7 @@ function parseHashRoute(): RouteName {
 }
 
 class AppStore {
-  bootStatus = $state<"loading" | "auth" | "ready" | "error">("loading");
+  bootStatus = $state<"loading" | "ready" | "error">("loading");
   bootError = $state("");
 
   data = $state<BootstrapResponse | null>(null);
@@ -128,12 +128,6 @@ class AppStore {
     this.bootStatus = "loading";
     this.bootError = "";
     try {
-      const session = await api.session();
-      if (!session.user) {
-        this.bootStatus = "auth";
-        this.applyDocumentSettings();
-        return;
-      }
       const bootstrap = await api.bootstrap();
       this.data = bootstrap;
       this.profile = bootstrap.profile;
@@ -149,43 +143,6 @@ class AppStore {
     } catch (err) {
       this.bootError = i18n.formatError(err);
       this.bootStatus = "error";
-    }
-  }
-
-  forgetAccount() {
-    this.requestSeq++;
-    this.modal = { kind: "none" };
-    this.data = null;
-    this.profile = null;
-    this.draftGenres = [];
-    this.draftCreators = [];
-    this.type = "movies";
-    this.mode = "mood";
-    this.query = "";
-    this.seedId = null;
-    this.moods = [];
-    this.filters = {};
-    this.filterOpen = false;
-    this.results = [];
-    this.resultLabel = "initial";
-    this.sort = "match";
-    this.view = "grid";
-    this.limit = 5;
-    this.busy = false;
-    this.error = "";
-    this.collectionType = "all";
-    this.collectionQuery = "";
-    this.menuOpen = false;
-    this.fontScalePreview = null;
-    this.bootStatus = "auth";
-    this.applyDocumentSettings();
-  }
-
-  async logout() {
-    await api.logout();
-    this.forgetAccount();
-    if (typeof history !== "undefined") {
-      history.replaceState(null, "", location.pathname);
     }
   }
 
@@ -308,6 +265,22 @@ class AppStore {
       "taste.toastSaved",
     );
     if (ok) this.makeDraft();
+  }
+
+  async importAnilist(username: string) {
+    const res = await api.importAnilist(username);
+    this.profile = res.profile;
+    this.makeDraft();
+    if (res.addedItems > 0 || !this.data) {
+      const bootstrap = await api.bootstrap();
+      this.data = bootstrap;
+      this.profile = bootstrap.profile;
+      this.results = bootstrap.recommendations;
+      this.resultLabel = "initial";
+      this.makeDraft();
+    }
+    this.applyDocumentSettings();
+    return res;
   }
 
   async repeatHistory(entry: HistoryEntry) {

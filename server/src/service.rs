@@ -1,177 +1,43 @@
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{SecondsFormat, Utc};
-use tokio::sync::Semaphore;
+use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::auth::{
-    digest_token, dummy_hash, generate_token, hash_password, is_valid_token, normalize_email,
-    validate_password, validate_profile_name, verify_password, SESSION_TTL_MS, THROTTLE_WINDOW_MS,
-};
 use crate::catalog::{recommend, search, validate_recommendation};
 use crate::db::Database;
 use crate::error::AppError;
 use crate::models::{
-    BootstrapResponse, ExportResponse, HistoryEntry, LoginInput, MediaItem, MediaType, Profile,
-    ProfilePatch, PublicUser, RawRecommendInput, RecommendMode, RecommendResponse,
-    RecommendationFilters, RecommendationInput, SessionRecord, GENRES,
+    AniListImportResponse, BootstrapResponse, ExportResponse, HistoryEntry, MediaItem, MediaType,
+    Profile, ProfilePatch, RawRecommendInput, RecommendMode, RecommendResponse,
+    RecommendationFilters, RecommendationInput,
 };
 
 #[derive(Clone)]
 pub struct AppService {
     db: Database,
-    hash_semaphore: Arc<Semaphore>,
-}
-
-pub struct IssuedSession {
-    pub user: PublicUser,
-    pub token: String,
-    pub csrf: String,
 }
 
 impl AppService {
     pub fn new(db: Database) -> Self {
-        Self {
-            db,
-            hash_semaphore: Arc::new(Semaphore::new(2)),
-        }
+        Self { db }
     }
 
     pub fn db(&self) -> &Database {
         &self.db
     }
 
-    pub async fn session_from_token(
-        &self,
-        raw_token: Option<&str>,
-    ) -> Result<Option<SessionRecord>, AppError> {
-        let Some(token) = raw_token else {
-            return Ok(None);
-        };
-        if !is_valid_token(token) {
-            return Ok(None);
-        }
-        let token_hash = digest_token(token);
-        let now = Utc::now().timestamp_millis();
-        self.db
-            .run(move |conn| Database::find_valid_session_sync(conn, &token_hash, now))
-            .await
-    }
-
-    pub async fn register(
-        &self,
-        remote_key: &str,
-        input: RegisterInputPayload,
-        old_token: Option<&str>,
-    ) -> Result<IssuedSession, AppError> {
-        let email = normalize_email(input.email.as_deref())?;
-        let password = validate_password(input.password.as_deref())?.to_string();
-        let name = validate_profile_name(input.name.as_deref())?;
-
-        self.enforce_throttles(remote_key, &email).await?;
-
-        let _permit = self
-            .hash_semaphore
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| AppError::ServerBusy)?;
-
-        let password_hash = tokio::task::spawn_blocking(move || hash_password(&password))
-            .await
-            .map_err(AppError::internal)??;
-
-        let user_id = Uuid::new_v4().to_string();
-        let now = Utc::now().timestamp_millis();
-        let profile = Profile::empty(name);
-
-        let user = self
-            .db
-            .run(move |conn| {
-                Database::create_user_with_profile_sync(
-                    conn,
-                    &user_id,
-                    &email,
-                    &password_hash,
-                    &profile,
-                    now,
-                )
-            })
-            .await?;
-
-        self.issue_session(user, old_token).await
-    }
-
-    pub async fn login(
-        &self,
-        remote_key: &str,
-        input: LoginInput,
-        old_token: Option<&str>,
-    ) -> Result<IssuedSession, AppError> {
-        let email = normalize_email(input.email.as_deref())?;
-        let password = match input.password {
-            Some(pw) if pw.chars().count() <= 128 => pw,
-            _ => return Err(AppError::InvalidCredentials),
-        };
-
-        self.enforce_throttles(remote_key, &email).await?;
-
-        let _permit = self
-            .hash_semaphore
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| AppError::ServerBusy)?;
-
-        let email_lookup = email.clone();
-        let stored_user = self
-            .db
-            .run(move |conn| Database::find_user_by_email_sync(conn, &email_lookup))
-            .await?;
-
-        let target_hash = stored_user
-            .as_ref()
-            .map(|u| u.password_hash.clone())
-            .unwrap_or_else(|| dummy_hash().to_string());
-
-        let valid =
-            tokio::task::spawn_blocking(move || verify_password(&password, &target_hash))
-                .await
-                .map_err(AppError::internal)?;
-
-        let Some(user) = stored_user.filter(|_| valid) else {
-            return Err(AppError::InvalidCredentials);
-        };
-
-        let public_user = PublicUser {
-            id: user.id,
-            email: user.email,
-            created_at: Some(user.created_at),
-        };
-
-        self.issue_session(public_user, old_token).await
-    }
-
-    pub async fn logout(&self, raw_token: Option<&str>) -> Result<(), AppError> {
-        let Some(token) = raw_token.filter(|t| is_valid_token(t)) else {
-            return Ok(());
-        };
-        let token_hash = digest_token(token);
-        self.db
-            .run(move |conn| Database::revoke_session_sync(conn, &token_hash))
-            .await
-    }
-
-    pub async fn bootstrap(&self, user: PublicUser) -> Result<BootstrapResponse, AppError> {
-        let user_id = user.id.clone();
+    pub async fn bootstrap(&self) -> Result<BootstrapResponse, AppError> {
         let (catalog, profile) = self
             .db
             .run(move |conn| {
                 let catalog = Database::read_catalog_sync(conn)?;
-                let profile = Database::read_profile_sync(conn, &user_id)?;
+                let profile = Database::read_profile_sync(conn)?;
                 Ok((catalog, profile))
             })
             .await?;
 
+        let genres = unique_genres(&catalog);
         let creators = unique_creators(&catalog);
         let recommendations = recommend(
             &catalog,
@@ -189,12 +55,7 @@ impl AppService {
         Ok(BootstrapResponse {
             catalog,
             profile,
-            user: PublicUser {
-                id: user.id,
-                email: user.email,
-                created_at: None,
-            },
-            genres: GENRES.to_vec(),
+            genres,
             creators,
             recommendations,
         })
@@ -206,47 +67,30 @@ impl AppService {
         Ok(search(&catalog, &truncated))
     }
 
-    pub async fn history(&self, user_id: &str) -> Result<Vec<HistoryEntry>, AppError> {
-        let uid = user_id.to_string();
-        let profile = self
-            .db
-            .run(move |conn| Database::read_profile_sync(conn, &uid))
-            .await?;
+    pub async fn history(&self) -> Result<Vec<HistoryEntry>, AppError> {
+        let profile = self.db.run(|conn| Database::read_profile_sync(conn)).await?;
         Ok(profile.history)
     }
 
-    pub async fn export(&self, user: PublicUser) -> Result<ExportResponse, AppError> {
-        let uid = user.id.clone();
-        let profile = self
-            .db
-            .run(move |conn| Database::read_profile_sync(conn, &uid))
-            .await?;
+    pub async fn export(&self) -> Result<ExportResponse, AppError> {
+        let profile = self.db.run(|conn| Database::read_profile_sync(conn)).await?;
         Ok(ExportResponse {
             application: "Rezonance",
             version: 2,
             exported_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-            account: PublicUser {
-                id: user.id,
-                email: user.email,
-                created_at: None,
-            },
             profile,
         })
     }
 
-    pub async fn patch_profile(
-        &self,
-        user_id: &str,
-        patch: ProfilePatch,
-    ) -> Result<Profile, AppError> {
-        let uid = user_id.to_string();
+    pub async fn patch_profile(&self, patch: ProfilePatch) -> Result<Profile, AppError> {
         let now = Utc::now().timestamp_millis();
 
         self.db
             .run(move |conn| {
                 let catalog = Database::read_catalog_sync(conn)?;
+                let known_genres = unique_genres(&catalog);
                 let creators = unique_creators(&catalog);
-                let mut profile = Database::read_profile_sync(conn, &uid)?;
+                let mut profile = Database::read_profile_sync(conn)?;
 
                 if let Some(name_val) = patch.name {
                     let s = name_val.as_str().ok_or(AppError::InvalidProfileName)?;
@@ -259,7 +103,7 @@ impl AppService {
                     let mut seen = HashSet::new();
                     for val in arr {
                         let g = val.as_str().ok_or(AppError::UnknownGenre)?;
-                        if !GENRES.contains(&g) {
+                        if !known_genres.iter().any(|known| known == g) {
                             return Err(AppError::UnknownGenre);
                         }
                         if seen.insert(g.to_string()) {
@@ -316,29 +160,25 @@ impl AppService {
                     }
                 }
 
-                Database::save_profile_sync(conn, &uid, &profile, now)?;
+                Database::save_profile_sync(conn, &profile, now)?;
                 Ok(profile)
             })
             .await
     }
 
-    pub async fn toggle_saved(&self, user_id: &str, id: &str) -> Result<Profile, AppError> {
-        self.toggle_collection_item(user_id, id, CollectionList::Saved)
-            .await
+    pub async fn toggle_saved(&self, id: &str) -> Result<Profile, AppError> {
+        self.toggle_collection_item(id, CollectionList::Saved).await
     }
 
-    pub async fn toggle_seen(&self, user_id: &str, id: &str) -> Result<Profile, AppError> {
-        self.toggle_collection_item(user_id, id, CollectionList::Seen)
-            .await
+    pub async fn toggle_seen(&self, id: &str) -> Result<Profile, AppError> {
+        self.toggle_collection_item(id, CollectionList::Seen).await
     }
 
     async fn toggle_collection_item(
         &self,
-        user_id: &str,
         id: &str,
         list: CollectionList,
     ) -> Result<Profile, AppError> {
-        let uid = user_id.to_string();
         let item_id = id.to_string();
         let now = Utc::now().timestamp_millis();
 
@@ -348,7 +188,7 @@ impl AppService {
                 if !catalog.iter().any(|x| x.id == item_id) {
                     return Err(AppError::ItemNotFound);
                 }
-                let mut profile = Database::read_profile_sync(conn, &uid)?;
+                let mut profile = Database::read_profile_sync(conn)?;
                 let target = match list {
                     CollectionList::Saved => &mut profile.saved,
                     CollectionList::Seen => &mut profile.seen,
@@ -358,7 +198,7 @@ impl AppService {
                 } else {
                     target.insert(0, item_id);
                 }
-                Database::save_profile_sync(conn, &uid, &profile, now)?;
+                Database::save_profile_sync(conn, &profile, now)?;
                 Ok(profile)
             })
             .await
@@ -366,7 +206,6 @@ impl AppService {
 
     pub async fn rate_item(
         &self,
-        user_id: &str,
         id: &str,
         rating_val: serde_json::Value,
     ) -> Result<Profile, AppError> {
@@ -376,7 +215,6 @@ impl AppService {
             .map(|n| n as u8)
             .ok_or(AppError::InvalidRating)?;
 
-        let uid = user_id.to_string();
         let item_id = id.to_string();
         let now = Utc::now().timestamp_millis();
 
@@ -386,31 +224,26 @@ impl AppService {
                 if !catalog.iter().any(|x| x.id == item_id) {
                     return Err(AppError::ItemNotFound);
                 }
-                let mut profile = Database::read_profile_sync(conn, &uid)?;
+                let mut profile = Database::read_profile_sync(conn)?;
                 if rating > 0 {
                     profile.ratings.insert(item_id, rating);
                 } else {
                     profile.ratings.remove(&item_id);
                 }
-                Database::save_profile_sync(conn, &uid, &profile, now)?;
+                Database::save_profile_sync(conn, &profile, now)?;
                 Ok(profile)
             })
             .await
     }
 
-    pub async fn recommend_for_user(
-        &self,
-        user_id: &str,
-        raw: RawRecommendInput,
-    ) -> Result<RecommendResponse, AppError> {
-        let uid = user_id.to_string();
+    pub async fn recommend(&self, raw: RawRecommendInput) -> Result<RecommendResponse, AppError> {
         let now = Utc::now().timestamp_millis();
 
         self.db
             .run(move |conn| {
                 let catalog = Database::read_catalog_sync(conn)?;
                 let input = validate_recommendation(raw, &catalog)?;
-                let mut profile = Database::read_profile_sync(conn, &uid)?;
+                let mut profile = Database::read_profile_sync(conn)?;
                 let results = recommend(&catalog, &input, &profile);
 
                 let entry = HistoryEntry {
@@ -429,7 +262,7 @@ impl AppService {
                     profile.history.insert(0, entry.clone());
                     profile.history.truncate(100);
                 }
-                Database::save_profile_sync(conn, &uid, &profile, now)?;
+                Database::save_profile_sync(conn, &profile, now)?;
 
                 Ok(RecommendResponse {
                     results,
@@ -440,74 +273,376 @@ impl AppService {
             .await
     }
 
-    async fn enforce_throttles(&self, remote_key: &str, email: &str) -> Result<(), AppError> {
-        let ip_key = format!("ip:{remote_key}");
-        let email_key = format!("email:{email}");
+    pub async fn import_anilist(&self, username: &str) -> Result<AniListImportResponse, AppError> {
+        let clean_user = username.trim();
+        let char_count = clean_user.chars().count();
+        if char_count == 0 || char_count > 64 || clean_user.chars().any(char::is_whitespace) {
+            return Err(AppError::InvalidImportInput);
+        }
+
+        let entries = fetch_anilist_user_list(clean_user).await?;
+        let fetched_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let now = Utc::now().timestamp_millis();
 
         self.db
             .run(move |conn| {
-                Database::check_and_increment_throttle_sync(
-                    conn,
-                    &ip_key,
-                    50,
-                    THROTTLE_WINDOW_MS,
-                    now,
-                )?;
-                Database::check_and_increment_throttle_sync(
-                    conn,
-                    &email_key,
-                    12,
-                    THROTTLE_WINDOW_MS,
-                    now,
-                )?;
-                Ok(())
+                let mut profile = Database::read_profile_sync(conn)?;
+                let mut imported_count = 0usize;
+                let mut added_items = 0usize;
+                let mut rated_count = 0usize;
+                let mut saved_count = 0usize;
+                let mut seen_count = 0usize;
+                let mut genre_counts: HashMap<String, usize> = HashMap::new();
+
+                for entry in entries {
+                    let Some(media) = entry.media else {
+                        continue;
+                    };
+                    let ext_id = media.id.to_string();
+                    let canonical_id = match Database::find_item_id_by_source_sync(
+                        conn,
+                        "anilist",
+                        &ext_id,
+                    )? {
+                        Some(existing) => existing,
+                        None => {
+                            let new_id = format!("anilist-{ext_id}");
+                            let item = anilist_media_to_item(&new_id, &media);
+                            Database::upsert_sourced_media_sync(
+                                conn,
+                                "anilist",
+                                &ext_id,
+                                &item,
+                                &fetched_at,
+                            )?;
+                            added_items += 1;
+                            new_id
+                        }
+                    };
+
+                    imported_count += 1;
+                    let status = entry.status.as_deref().unwrap_or("");
+                    match status {
+                        "COMPLETED" | "CURRENT" | "REPEATING" => {
+                            if !profile.seen.contains(&canonical_id) {
+                                profile.seen.insert(0, canonical_id.clone());
+                            }
+                            seen_count += 1;
+                        }
+                        "PLANNING" | "PAUSED" => {
+                            if !profile.saved.contains(&canonical_id) {
+                                profile.saved.insert(0, canonical_id.clone());
+                            }
+                            saved_count += 1;
+                        }
+                        _ => {}
+                    }
+
+                    let score = entry.score.unwrap_or(0.0);
+                    if score > 0.0 {
+                        let stars = ((score / 20.0).ceil() as u8).clamp(1, 5);
+                        profile.ratings.insert(canonical_id.clone(), stars);
+                        rated_count += 1;
+                    }
+
+                    if matches!(status, "COMPLETED" | "CURRENT" | "REPEATING") || score >= 70.0 {
+                        for g in &media.genres {
+                            *genre_counts.entry(g.clone()).or_insert(0) += 1;
+                        }
+                    }
+                }
+
+                if !genre_counts.is_empty() {
+                    let mut top_genres: Vec<(String, usize)> = genre_counts.into_iter().collect();
+                    top_genres.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                    for (g, _) in top_genres.into_iter().take(5) {
+                        if !profile.genres.contains(&g) {
+                            profile.genres.push(g);
+                        }
+                    }
+                }
+
+                Database::save_profile_sync(conn, &profile, now)?;
+                Ok(AniListImportResponse {
+                    profile,
+                    imported_count,
+                    added_items,
+                    rated_count,
+                    saved_count,
+                    seen_count,
+                })
             })
             .await
     }
+}
 
-    async fn issue_session(
-        &self,
-        user: PublicUser,
-        old_token: Option<&str>,
-    ) -> Result<IssuedSession, AppError> {
-        let token = generate_token();
-        let csrf = generate_token();
-        let token_hash = digest_token(&token);
-        let old_token_hash = old_token.filter(|t| is_valid_token(t)).map(digest_token);
-        let now = Utc::now().timestamp_millis();
-        let expires_at = now + SESSION_TTL_MS;
-        let user_id = user.id.clone();
-        let csrf_clone = csrf.clone();
+const ANILIST_LIST_QUERY: &str = r#"
+query ($userName: String) {
+  MediaListCollection(userName: $userName, type: ANIME) {
+    lists {
+      entries {
+        status
+        score(format: POINT_100)
+        media {
+          id
+          format
+          seasonYear
+          startDate { year }
+          duration
+          title { romaji english native }
+          coverImage { large extraLarge }
+          description(asHtml: false)
+          genres
+          tags { name rank isMediaSpoiler }
+          studios(isMain: true) { nodes { name } }
+        }
+      }
+    }
+  }
+}
+"#;
 
-        self.db
-            .run(move |conn| {
-                Database::create_session_sync(
-                    conn,
-                    &user_id,
-                    old_token_hash.as_deref(),
-                    &token_hash,
-                    &csrf_clone,
-                    now,
-                    expires_at,
-                )
-            })
-            .await?;
+#[derive(Deserialize)]
+struct AniListGqlResponse {
+    data: Option<AniListGqlData>,
+    errors: Option<Vec<AniListGqlError>>,
+}
 
-        Ok(IssuedSession { user, token, csrf })
+#[derive(Deserialize)]
+struct AniListGqlError {
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct AniListGqlData {
+    media_list_collection: Option<AniListCollection>,
+}
+
+#[derive(Deserialize)]
+struct AniListCollection {
+    lists: Vec<AniListList>,
+}
+
+#[derive(Deserialize)]
+struct AniListList {
+    entries: Vec<AniListEntry>,
+}
+
+#[derive(Deserialize)]
+struct AniListEntry {
+    status: Option<String>,
+    score: Option<f64>,
+    media: Option<AniListMedia>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AniListMedia {
+    id: i64,
+    format: Option<String>,
+    season_year: Option<i32>,
+    start_date: Option<AniListDate>,
+    duration: Option<i32>,
+    title: Option<AniListTitle>,
+    cover_image: Option<AniListCover>,
+    description: Option<String>,
+    #[serde(default)]
+    genres: Vec<String>,
+    #[serde(default)]
+    tags: Vec<AniListTag>,
+    studios: Option<AniListStudios>,
+}
+
+#[derive(Deserialize)]
+struct AniListDate {
+    year: Option<i32>,
+}
+
+#[derive(Deserialize)]
+struct AniListTitle {
+    romaji: Option<String>,
+    english: Option<String>,
+    native: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AniListCover {
+    large: Option<String>,
+    extra_large: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AniListTag {
+    name: String,
+    rank: Option<i32>,
+    is_media_spoiler: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct AniListStudios {
+    nodes: Vec<AniListStudio>,
+}
+
+#[derive(Deserialize)]
+struct AniListStudio {
+    name: String,
+}
+
+async fn fetch_anilist_user_list(username: &str) -> Result<Vec<AniListEntry>, AppError> {
+    let client = reqwest::Client::builder()
+        .user_agent("Rezonance/1.0")
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(AppError::internal)?;
+
+    let res = client
+        .post("https://graphql.anilist.co")
+        .json(&serde_json::json!({
+            "query": ANILIST_LIST_QUERY,
+            "variables": { "userName": username }
+        }))
+        .send()
+        .await
+        .map_err(|e| AppError::ImportFailed(e.to_string()))?;
+
+    if !res.status().is_success() {
+        return Err(AppError::ImportFailed(format!("HTTP {}", res.status())));
+    }
+
+    let body: AniListGqlResponse = res
+        .json()
+        .await
+        .map_err(|e| AppError::ImportFailed(e.to_string()))?;
+
+    if let Some(errs) = body.errors {
+        if let Some(first) = errs.into_iter().next() {
+            return Err(AppError::ImportFailed(first.message));
+        }
+    }
+
+    let collection = body
+        .data
+        .and_then(|d| d.media_list_collection)
+        .ok_or_else(|| AppError::ImportFailed("Nie znaleziono publicznej listy użytkownika.".into()))?;
+
+    let entries = collection
+        .lists
+        .into_iter()
+        .flat_map(|l| l.entries.into_iter())
+        .collect();
+    Ok(entries)
+}
+
+fn anilist_media_to_item(canonical_id: &str, m: &AniListMedia) -> MediaItem {
+    let media_type = match m.format.as_deref() {
+        Some("MOVIE") => MediaType::Movies,
+        Some("MUSIC") => MediaType::Music,
+        _ => MediaType::Series,
+    };
+    let titles = m.title.as_ref();
+    let english = titles.and_then(|t| t.english.as_deref());
+    let romaji = titles.and_then(|t| t.romaji.as_deref());
+    let native = titles.and_then(|t| t.native.as_deref());
+    let title = english
+        .or(romaji)
+        .or(native)
+        .unwrap_or("Unknown")
+        .to_string();
+    let original = if english.is_some() && romaji != english {
+        romaji.map(ToString::to_string)
+    } else {
+        native.map(ToString::to_string)
+    };
+    let year = m
+        .season_year
+        .or_else(|| m.start_date.as_ref().and_then(|d| d.year))
+        .unwrap_or(0);
+    let mut duration = m.duration.unwrap_or(0);
+    if media_type == MediaType::Music && duration > 0 && duration < 30 {
+        duration *= 60;
+    }
+    let image = m
+        .cover_image
+        .as_ref()
+        .and_then(|c| c.large.clone().or_else(|| c.extra_large.clone()))
+        .unwrap_or_else(|| "logo.png".to_string());
+    let creator = m
+        .studios
+        .as_ref()
+        .and_then(|s| s.nodes.first())
+        .map(|s| s.name.clone())
+        .unwrap_or_default();
+    let description = m
+        .description
+        .as_deref()
+        .unwrap_or("")
+        .replace("<br>", " ")
+        .replace("<br/>", " ")
+        .replace('\n', " ")
+        .trim()
+        .to_string();
+
+    let mut tags = Vec::new();
+    let mut tag_weights = BTreeMap::new();
+    for t in &m.tags {
+        if t.is_media_spoiler.unwrap_or(false) {
+            continue;
+        }
+        let key = t.name.to_lowercase();
+        let weight = (t.rank.unwrap_or(0) as f64 / 100.0).max(0.05);
+        tags.push(key.clone());
+        tag_weights.insert(key, weight);
+    }
+
+    MediaItem {
+        id: canonical_id.to_string(),
+        media_type,
+        title,
+        original,
+        year,
+        duration,
+        creator,
+        genres: m.genres.clone(),
+        tags,
+        description,
+        image,
+        tag_weights,
+        genre_weights: BTreeMap::new(),
+        extra_creators: Vec::new(),
+        relations: Vec::new(),
     }
 }
 
-pub struct RegisterInputPayload {
-    pub email: Option<String>,
-    pub password: Option<String>,
-    pub name: Option<String>,
+fn validate_profile_name(name: Option<&str>) -> Result<String, AppError> {
+    let trimmed = name.map(str::trim).unwrap_or("");
+    let len = trimmed.chars().count();
+    if !(1..=40).contains(&len) {
+        return Err(AppError::InvalidProfileName);
+    }
+    Ok(trimmed.to_string())
 }
 
 #[derive(Clone, Copy)]
 enum CollectionList {
     Saved,
     Seen,
+}
+
+fn unique_genres(catalog: &[MediaItem]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut genres = Vec::new();
+    for item in catalog {
+        for g in &item.genres {
+            if seen.insert(g.clone()) {
+                genres.push(g.clone());
+            }
+        }
+    }
+    genres.sort();
+    genres
 }
 
 fn unique_creators(catalog: &[MediaItem]) -> Vec<String> {

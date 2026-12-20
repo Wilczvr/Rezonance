@@ -1,41 +1,37 @@
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY
 );
-INSERT OR IGNORE INTO schema_version(version) VALUES(1);
+INSERT OR IGNORE INTO schema_version(version) VALUES(3);
 
-CREATE TABLE IF NOT EXISTS users (
-    id TEXT PRIMARY KEY,
-    email TEXT NOT NULL COLLATE NOCASE UNIQUE,
-    password_hash TEXT NOT NULL,
-    created_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS profiles (
-    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS local_profile (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
     data TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS sessions (
-    token_hash TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    csrf_token TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL
+CREATE TABLE IF NOT EXISTS items (
+    canonical_id TEXT PRIMARY KEY,
+    media_type TEXT NOT NULL CHECK(media_type IN ('movies', 'series', 'music')),
+    source TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    original_title TEXT,
+    year INTEGER NOT NULL DEFAULT 0,
+    duration INTEGER NOT NULL DEFAULT 0,
+    creator TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    image TEXT NOT NULL DEFAULT 'logo.png',
+    schema_version TEXT NOT NULL DEFAULT '1.0.0',
+    fetched_at TEXT NOT NULL DEFAULT ''
 );
 
-CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id);
-CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
-
-CREATE TABLE IF NOT EXISTS auth_attempts (
-    key TEXT PRIMARY KEY,
-    count INTEGER NOT NULL,
-    reset_at INTEGER NOT NULL
+CREATE TABLE IF NOT EXISTS item_features (
+    canonical_id TEXT NOT NULL REFERENCES items(canonical_id) ON DELETE CASCADE,
+    feature_type TEXT NOT NULL,
+    feature_key TEXT NOT NULL,
+    weight REAL NOT NULL DEFAULT 1.0,
+    meta TEXT,
+    PRIMARY KEY (canonical_id, feature_type, feature_key)
 );
 
-CREATE TABLE IF NOT EXISTS media (
-    id TEXT PRIMARY KEY,
-    type TEXT NOT NULL CHECK(type IN ('movies', 'series', 'music')),
-    data TEXT NOT NULL,
-    updated_at INTEGER NOT NULL
-);
+CREATE INDEX IF NOT EXISTS item_features_type_key_idx ON item_features(feature_type, feature_key);

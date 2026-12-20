@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
   import StarRating from "./StarRating.svelte";
-  import { asset } from "../api";
+  import { asset, fallbackCover } from "../api";
   import { i18n } from "../i18n/index.svelte";
   import { store } from "../state/app.svelte";
   import type { MediaItem, ReasonDetail } from "../types";
@@ -99,6 +99,7 @@
       <img
         src={asset(item.image)}
         alt={item.title}
+        onerror={fallbackCover}
         class="w-[192px] rounded-[10px] object-cover shadow-[0_10px_30px_#0006] max-[560px]:w-[90px] max-[560px]:rounded-[7px] {item.type ===
         'music'
           ? 'aspect-square'
@@ -226,6 +227,7 @@
           <img
             src={asset(item.image)}
             alt=""
+            onerror={fallbackCover}
             class="absolute inset-0 h-full w-full object-cover blur-[4px] brightness-[0.21]"
           />
           {#if trailerUnavailable}

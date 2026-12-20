@@ -31,12 +31,6 @@ export interface RecommendedItem extends MediaItem {
   reasonDetails?: ReasonDetail[];
 }
 
-export interface PublicUser {
-  id: string;
-  email: string;
-  createdAt?: number;
-}
-
 export interface ProfileSettings {
   compact: boolean;
   animations: boolean;
@@ -74,20 +68,9 @@ export interface Profile {
   settings: ProfileSettings;
 }
 
-export interface SessionResponse {
-  user: PublicUser | null;
-  csrf: string | null;
-}
-
-export interface AuthResponse {
-  user: PublicUser;
-  csrf: string;
-}
-
 export interface BootstrapResponse {
   catalog: MediaItem[];
   profile: Profile;
-  user: PublicUser;
   genres: string[];
   creators: string[];
   recommendations: RecommendedItem[];
@@ -103,7 +86,6 @@ export interface ExportResponse {
   application: string;
   version: number;
   exportedAt: string;
-  account: PublicUser;
   profile: Profile;
 }
 
@@ -121,4 +103,13 @@ export interface ProfilePatch {
   genres?: string[];
   creators?: string[];
   settings?: Partial<ProfileSettings>;
+}
+
+export interface AniListImportResponse {
+  profile: Profile;
+  importedCount: number;
+  addedItems: number;
+  ratedCount: number;
+  savedCount: number;
+  seenCount: number;
 }

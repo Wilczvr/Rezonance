@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { asset } from "../api";
+  import { asset, fallbackCover } from "../api";
   import { i18n } from "../i18n/index.svelte";
   import { store } from "../state/app.svelte";
   import type { MediaItem, ReasonDetail } from "../types";
@@ -58,6 +58,7 @@
         title: item.title,
       })}
       loading="lazy"
+      onerror={fallbackCover}
       class="block h-full w-full object-cover brightness-[0.91] transition-transform duration-300 group-hover:scale-[1.035] group-hover:brightness-100"
     />
 

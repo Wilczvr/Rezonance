@@ -4,12 +4,11 @@ Aplikacja do wyszukiwania filmów, seriali i muzyki według tytułu, nastroju or
 
 # Funkcje
 
-- Rejestracja, logowanie i wylogowanie.
-- Profil gustu, kolekcja, oceny i historia wyszukiwania.
+- Lokalny profil gustu, kolekcja, oceny i historia wyszukiwania.
 - Wyszukiwanie i filtrowanie katalogu.
 - Ustawienia interfejsu, w tym rozmiar tekstu 100–200%.
 
-Konta i dane użytkowników są zapisywane w bazie `.data/rezonance.sqlite`, tworzonej przy pierwszym uruchomieniu. Nowa baza nie zawiera użytkowników ani tytułów. Dobór treści opiera się na gatunkach i tagach.
+Profil i dane aplikacji są zapisywane lokalnie w bazie `.data/rezonance.sqlite`, tworzonej przy pierwszym uruchomieniu. Nowa baza nie zawiera tytułów. Dobór treści opiera się na gatunkach i tagach.
 
 ## Pierwsza instalacja
 

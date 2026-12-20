@@ -31,7 +31,7 @@
   <div class="flex items-center gap-[19px] max-[1050px]:gap-3 max-[800px]:gap-[13px]">
     <span class="flex items-center gap-2 text-[0.65rem] text-[#b1a6c3] max-[800px]:text-[0.6rem]">
       <Icon name="user" class="h-[17px] w-[17px]" />
-      {i18n.t("nav.myAccount")}
+      {store.profile?.name || i18n.t("nav.myAccount")}
     </span>
     <span class="h-[21px] w-[1px] bg-[#2a2635] max-[800px]:hidden"></span>
     <button

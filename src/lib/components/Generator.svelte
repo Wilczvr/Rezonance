@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { api, asset } from "../api";
+  import { api, asset, fallbackCover } from "../api";
   import { i18n } from "../i18n/index.svelte";
   import { MOOD_OPTIONS, store } from "../state/app.svelte";
   import type { MediaItem, MediaType, RecommendMode } from "../types";
@@ -249,7 +249,7 @@
             </div>
           {:else if seed}
             <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-[0.785rem]">
-              <img src={asset(seed.image)} alt="" class="h-[31px] w-[23px] rounded-[3px] object-cover" />
+              <img src={asset(seed.image)} alt="" onerror={fallbackCover} class="h-[31px] w-[23px] rounded-[3px] object-cover" />
               <span class="min-w-0 overflow-wrap-anywhere text-[#d3b5ee]">
                 {i18n.t("discover.seedPrefix")} <strong>{seed.title}</strong>
               </span>
@@ -315,6 +315,7 @@
                   <img
                     src={asset(item.image)}
                     alt=""
+                    onerror={fallbackCover}
                     class="h-10 w-[29px] rounded-[4px] object-cover"
                   />
                   <span>

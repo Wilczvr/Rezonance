@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
   import EmptyState from "./EmptyState.svelte";
-  import { asset } from "../api";
+  import { asset, fallbackCover } from "../api";
   import { i18n } from "../i18n/index.svelte";
   import { store } from "../state/app.svelte";
   import type { HistoryEntry, MediaItem, MediaType } from "../types";
@@ -75,6 +75,7 @@
             <img
               src={asset(preview.image)}
               alt={preview.title}
+              onerror={fallbackCover}
               class="-mr-[9px] h-[41px] w-[30px] rounded-[5px] border-2 border-[#1c1026] object-cover"
             />
           {/each}

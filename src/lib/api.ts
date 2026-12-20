@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  AuthResponse,
+  AniListImportResponse,
   BootstrapResponse,
   ExportResponse,
   HistoryEntry,
@@ -9,7 +9,6 @@ import type {
   ProfilePatch,
   RecommendInput,
   RecommendResponse,
-  SessionResponse,
 } from "./types";
 
 export class ApiError extends Error {
@@ -23,10 +22,17 @@ export class ApiError extends Error {
   }
 }
 
-let csrf: string | null = null;
-let epoch = 0;
+export const asset = (path: string): string => {
+  if (/^(https?:\/\/|data:)/.test(path)) return path;
+  return `/assets/${path.replace(/^\/+/, "")}`;
+};
 
-export const asset = (path: string): string => `/assets/${path.replace(/^\/+/, "")}`;
+export function fallbackCover(e: Event): void {
+  const img = e.currentTarget as HTMLImageElement | null;
+  if (!img || img.dataset.fallbackApplied) return;
+  img.dataset.fallbackApplied = "1";
+  img.src = asset("logo.png");
+}
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -41,7 +47,7 @@ function parseErrorShape(err: unknown): { message: string; code?: string; status
         : "message" in err && typeof err.message === "string"
           ? err.message
           : "";
-    if (msg) return { message: msg, code, status: code === "unauthorized" ? 401 : 400 };
+    if (msg) return { message: msg, code, status: 400 };
   }
   if (typeof err === "string") {
     try {
@@ -54,29 +60,18 @@ function parseErrorShape(err: unknown): { message: string; code?: string; status
   return { message: "Operation failed.", code: "generic_save_error", status: 500 };
 }
 
-async function tauriCall<T>(cmd: string, args?: Record<string, unknown>, isAuth = false): Promise<T> {
-  const requestEpoch = epoch;
+async function tauriCall<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
-    const data = await invoke<T>(cmd, args);
-    if (!isAuth && requestEpoch !== epoch) {
-      throw new ApiError("Sesja została zmieniona.", 409, "session_changed");
-    }
-    return data;
+    return await invoke<T>(cmd, args);
   } catch (err) {
     if (err instanceof ApiError) throw err;
     const parsed = parseErrorShape(err);
-    if (!isAuth && parsed.code === "unauthorized") {
-      csrf = null;
-      epoch++;
-      window.dispatchEvent(new Event("auth-required"));
-    }
     throw new ApiError(parsed.message, parsed.status, parsed.code);
   }
 }
 
 async function httpRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   let response: Response;
-  const requestEpoch = epoch;
   try {
     response = await fetch(`/api${path}`, {
       ...options,
@@ -85,7 +80,6 @@ async function httpRequest<T>(path: string, options: RequestInit = {}): Promise<
       headers: {
         "Content-Type": "application/json",
         "X-Rezonance-Client": "web",
-        ...(csrf ? { "X-CSRF-Token": csrf } : {}),
         ...(options.headers ?? {}),
       },
     });
@@ -104,16 +98,7 @@ async function httpRequest<T>(path: string, options: RequestInit = {}): Promise<
     // Non-JSON response handled below
   }
 
-  if (requestEpoch !== epoch) {
-    throw new ApiError("Sesja została zmieniona.", 409, "session_changed");
-  }
-
   if (!response.ok) {
-    if (response.status === 401 && !path.startsWith("/auth/")) {
-      csrf = null;
-      epoch++;
-      window.dispatchEvent(new Event("auth-required"));
-    }
     const parsed = parseErrorShape(data);
     throw new ApiError(
       parsed.message || "Nie udało się zapisać zmiany. Spróbuj ponownie.",
@@ -126,52 +111,6 @@ async function httpRequest<T>(path: string, options: RequestInit = {}): Promise<
 }
 
 export const api = {
-  session: async (): Promise<SessionResponse> => {
-    const data = isTauriRuntime()
-      ? await tauriCall<SessionResponse>("auth_session", undefined, true)
-      : await httpRequest<SessionResponse>("/auth/session");
-    csrf = data.csrf;
-    return data;
-  },
-
-  register: async (input: {
-    email: string;
-    name: string;
-    password: string;
-  }): Promise<AuthResponse> => {
-    const data = isTauriRuntime()
-      ? await tauriCall<AuthResponse>("auth_register", { input }, true)
-      : await httpRequest<AuthResponse>("/auth/register", {
-          method: "POST",
-          body: JSON.stringify(input),
-        });
-    epoch++;
-    csrf = data.csrf;
-    return data;
-  },
-
-  login: async (input: { email: string; password: string }): Promise<AuthResponse> => {
-    const data = isTauriRuntime()
-      ? await tauriCall<AuthResponse>("auth_login", { input }, true)
-      : await httpRequest<AuthResponse>("/auth/login", {
-          method: "POST",
-          body: JSON.stringify(input),
-        });
-    epoch++;
-    csrf = data.csrf;
-    return data;
-  },
-
-  logout: async (): Promise<void> => {
-    if (isTauriRuntime()) {
-      await tauriCall("auth_logout", undefined, true);
-    } else {
-      await httpRequest("/auth/logout", { method: "POST" });
-    }
-    csrf = null;
-    epoch++;
-  },
-
   bootstrap: (): Promise<BootstrapResponse> =>
     isTauriRuntime() ? tauriCall("bootstrap") : httpRequest("/bootstrap"),
 
@@ -210,4 +149,9 @@ export const api = {
 
   export: (): Promise<ExportResponse> =>
     isTauriRuntime() ? tauriCall("export_profile") : httpRequest("/export"),
+
+  importAnilist: (username: string): Promise<AniListImportResponse> =>
+    isTauriRuntime()
+      ? tauriCall("import_anilist", { username })
+      : httpRequest("/import/anilist", { method: "POST", body: JSON.stringify({ username }) }),
 };

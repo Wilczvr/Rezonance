@@ -8,15 +8,7 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
-    InvalidEmail,
-    InvalidPasswordLength,
     InvalidProfileName,
-    EmailAlreadyExists,
-    InvalidCredentials,
-    RateLimited,
-    ServerBusy,
-    Unauthorized,
-    CsrfInvalid,
     OriginForbidden,
     HostForbidden,
     ClientHeaderRequired,
@@ -35,6 +27,8 @@ pub enum ErrorCode {
     InvalidLanguage,
     ItemNotFound,
     InvalidRating,
+    InvalidImportInput,
+    ImportFailed,
     NotFound,
     MethodNotAllowed,
     Forbidden,
@@ -43,24 +37,8 @@ pub enum ErrorCode {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
-    #[error("Wpisz poprawny adres e-mail.")]
-    InvalidEmail,
-    #[error("Hasło musi mieć od 12 do 128 znaków.")]
-    InvalidPasswordLength,
     #[error("Nazwa profilu musi mieć od 1 do 40 znaków.")]
     InvalidProfileName,
-    #[error("Nie można utworzyć konta z tym adresem. Jeśli już masz konto, zaloguj się.")]
-    EmailAlreadyExists,
-    #[error("Nieprawidłowy e-mail lub hasło.")]
-    InvalidCredentials,
-    #[error("Zbyt wiele prób. Spróbuj ponownie za 15 minut.")]
-    RateLimited,
-    #[error("Serwer obsługuje inne logowanie. Spróbuj za chwilę.")]
-    ServerBusy,
-    #[error("Zaloguj się, aby korzystać ze swojego konta.")]
-    Unauthorized,
-    #[error("Sesja formularza wygasła. Odśwież stronę.")]
-    CsrfInvalid,
     #[error("Niedozwolone źródło zapytania.")]
     OriginForbidden,
     #[error("Nieprawidłowy adres serwera.")]
@@ -97,6 +75,10 @@ pub enum AppError {
     ItemNotFound,
     #[error("Ocena musi mieścić się w zakresie 0–5.")]
     InvalidRating,
+    #[error("Podaj poprawną nazwę użytkownika AniList (1–64 znaków).")]
+    InvalidImportInput,
+    #[error("Nie udało się zaimportować listy z AniList: {0}")]
+    ImportFailed(String),
     #[error("Nie znaleziono zasobu.")]
     NotFound,
     #[error("Niedozwolona metoda.")]
@@ -114,9 +96,7 @@ impl AppError {
 
     pub const fn status(&self) -> StatusCode {
         match self {
-            Self::InvalidEmail
-            | Self::InvalidPasswordLength
-            | Self::InvalidProfileName
+            Self::InvalidProfileName
             | Self::InvalidJson
             | Self::InvalidRecommendTarget
             | Self::QueryTooLong
@@ -128,35 +108,24 @@ impl AppError {
             | Self::InvalidSetting
             | Self::InvalidFontScale
             | Self::InvalidLanguage
-            | Self::InvalidRating => StatusCode::BAD_REQUEST,
-            Self::InvalidCredentials | Self::Unauthorized => StatusCode::UNAUTHORIZED,
-            Self::CsrfInvalid
-            | Self::OriginForbidden
+            | Self::InvalidRating
+            | Self::InvalidImportInput => StatusCode::BAD_REQUEST,
+            Self::OriginForbidden
             | Self::HostForbidden
             | Self::ClientHeaderRequired
             | Self::Forbidden => StatusCode::FORBIDDEN,
             Self::ItemNotFound | Self::NotFound => StatusCode::NOT_FOUND,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-            Self::EmailAlreadyExists => StatusCode::CONFLICT,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-            Self::ServerBusy => StatusCode::SERVICE_UNAVAILABLE,
+            Self::ImportFailed(_) => StatusCode::BAD_GATEWAY,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
     pub const fn code(&self) -> ErrorCode {
         match self {
-            Self::InvalidEmail => ErrorCode::InvalidEmail,
-            Self::InvalidPasswordLength => ErrorCode::InvalidPasswordLength,
             Self::InvalidProfileName => ErrorCode::InvalidProfileName,
-            Self::EmailAlreadyExists => ErrorCode::EmailAlreadyExists,
-            Self::InvalidCredentials => ErrorCode::InvalidCredentials,
-            Self::RateLimited => ErrorCode::RateLimited,
-            Self::ServerBusy => ErrorCode::ServerBusy,
-            Self::Unauthorized => ErrorCode::Unauthorized,
-            Self::CsrfInvalid => ErrorCode::CsrfInvalid,
             Self::OriginForbidden => ErrorCode::OriginForbidden,
             Self::HostForbidden => ErrorCode::HostForbidden,
             Self::ClientHeaderRequired => ErrorCode::ClientHeaderRequired,
@@ -175,6 +144,8 @@ impl AppError {
             Self::InvalidLanguage => ErrorCode::InvalidLanguage,
             Self::ItemNotFound => ErrorCode::ItemNotFound,
             Self::InvalidRating => ErrorCode::InvalidRating,
+            Self::InvalidImportInput => ErrorCode::InvalidImportInput,
+            Self::ImportFailed(_) => ErrorCode::ImportFailed,
             Self::NotFound => ErrorCode::NotFound,
             Self::MethodNotAllowed => ErrorCode::MethodNotAllowed,
             Self::Forbidden => ErrorCode::Forbidden,
@@ -207,11 +178,6 @@ impl IntoResponse for AppError {
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
         );
-        if matches!(self, Self::RateLimited) {
-            response
-                .headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from_static("900"));
-        }
         response
     }
 }

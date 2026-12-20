@@ -5,7 +5,6 @@
   import { VALID_ROUTES, store } from "./lib/state/app.svelte";
   import type { RouteName } from "./lib/types";
   import Icon from "./lib/components/Icon.svelte";
-  import AuthView from "./lib/components/AuthView.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
   import Topbar from "./lib/components/Topbar.svelte";
   import Footer from "./lib/components/Footer.svelte";
@@ -35,10 +34,6 @@
       store.navigate(next);
     };
 
-    const onAuthRequired = () => {
-      store.forgetAccount();
-    };
-
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (store.hasDraftChanges) {
         e.preventDefault();
@@ -58,13 +53,11 @@
     };
 
     window.addEventListener("hashchange", onHashChange);
-    window.addEventListener("auth-required", onAuthRequired);
     window.addEventListener("beforeunload", onBeforeUnload);
     document.addEventListener("keydown", onKeyDown);
 
     return () => {
       window.removeEventListener("hashchange", onHashChange);
-      window.removeEventListener("auth-required", onAuthRequired);
       window.removeEventListener("beforeunload", onBeforeUnload);
       document.removeEventListener("keydown", onKeyDown);
     };
@@ -99,8 +92,6 @@
       <Icon name="refresh" class="h-4 w-4" />
     </button>
   </div>
-{:else if store.bootStatus === "auth"}
-  <AuthView />
 {:else}
   <Sidebar />
   <main class="ml-[var(--sidebar)] min-h-screen">

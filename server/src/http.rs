@@ -1,12 +1,11 @@
 use std::collections::HashSet;
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::{
     body::Bytes,
-    extract::{ConnectInfo, Extension, FromRequest, Query, Request, State},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    extract::{FromRequest, Query, Request, State},
+    http::{header, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
@@ -16,16 +15,14 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use tower_http::services::{ServeDir, ServeFile};
 
-use crate::auth::{build_session_cookie, SESSION_COOKIE_NAME};
 use crate::error::AppError;
 use crate::models::{
-    AuthResponse, HealthResponse, ItemIdInput, LoginInput, OkResponse, ProfilePatch, RateInput,
-    RawRecommendInput, RegisterInput, SessionResponse,
+    AniListImportInput, HealthResponse, ItemIdInput, ProfilePatch, RateInput, RawRecommendInput,
 };
-use crate::service::{AppService, RegisterInputPayload};
+use crate::service::AppService;
 
 const MAX_BODY_BYTES: usize = 32_768;
-const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 
 #[derive(Clone)]
 pub struct HttpConfig {
@@ -89,10 +86,6 @@ pub fn build_router(service: AppService, config: HttpConfig) -> Router {
 
     let api = Router::new()
         .route("/health", get(health))
-        .route("/auth/session", get(auth_session))
-        .route("/auth/register", post(auth_register))
-        .route("/auth/login", post(auth_login))
-        .route("/auth/logout", post(auth_logout))
         .route("/bootstrap", get(bootstrap))
         .route("/search", get(search))
         .route("/history", get(history))
@@ -102,6 +95,7 @@ pub fn build_router(service: AppService, config: HttpConfig) -> Router {
         .route("/seen", post(toggle_seen))
         .route("/ratings", post(rate_item))
         .route("/recommend", post(recommend))
+        .route("/import/anilist", post(import_anilist))
         .fallback(api_not_found);
 
     let mut router = Router::new()
@@ -228,31 +222,6 @@ where
     }
 }
 
-fn extract_cookie_token(headers: &HeaderMap) -> Option<String> {
-    let cookie_header = headers.get(header::COOKIE)?.to_str().ok()?;
-    for part in cookie_header.split(';') {
-        let trimmed = part.trim();
-        if let Some(val) = trimmed.strip_prefix(&format!("{SESSION_COOKIE_NAME}=")) {
-            return Some(val.to_string());
-        }
-    }
-    None
-}
-
-fn remote_key(headers: &HeaderMap, addr: Option<SocketAddr>) -> String {
-    if let Some(ip) = addr {
-        return ip.ip().to_string();
-    }
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("local")
-        .to_string()
-}
-
 fn no_store_json<T: serde::Serialize>(status: StatusCode, payload: T) -> Response {
     let mut res = (status, Json(payload)).into_response();
     res.headers_mut().insert(
@@ -260,31 +229,6 @@ fn no_store_json<T: serde::Serialize>(status: StatusCode, payload: T) -> Respons
         HeaderValue::from_static("no-store"),
     );
     res
-}
-
-async fn require_authenticated(
-    state: &HttpState,
-    headers: &HeaderMap,
-    is_mutating: bool,
-) -> Result<(crate::models::SessionRecord, Option<String>), AppError> {
-    let raw_token = extract_cookie_token(headers);
-    let session = state
-        .service
-        .session_from_token(raw_token.as_deref())
-        .await?
-        .ok_or(AppError::Unauthorized)?;
-
-    if is_mutating {
-        let csrf = headers
-            .get("x-csrf-token")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        if csrf != session.csrf_token {
-            return Err(AppError::CsrfInvalid);
-        }
-    }
-
-    Ok((session, raw_token))
 }
 
 async fn health() -> Response {
@@ -297,116 +241,8 @@ async fn health() -> Response {
     )
 }
 
-async fn auth_session(State(state): State<HttpState>, headers: HeaderMap) -> Result<Response, AppError> {
-    let token = extract_cookie_token(&headers);
-    let session = state.service.session_from_token(token.as_deref()).await?;
-    let payload = match session {
-        Some(s) => SessionResponse {
-            user: Some(crate::models::PublicUser {
-                id: s.user_id,
-                email: s.email,
-                created_at: None,
-            }),
-            csrf: Some(s.csrf_token),
-        },
-        None => SessionResponse {
-            user: None,
-            csrf: None,
-        },
-    };
-    Ok(no_store_json(StatusCode::OK, payload))
-}
-
-async fn auth_register(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
-    StrictJson(input): StrictJson<RegisterInput>,
-) -> Result<Response, AppError> {
-    let old_token = extract_cookie_token(&headers);
-    let remote = remote_key(&headers, addr.map(|Extension(a)| a.0));
-    let issued = state
-        .service
-        .register(
-            &remote,
-            RegisterInputPayload {
-                email: input.email,
-                password: input.password,
-                name: input.name,
-            },
-            old_token.as_deref(),
-        )
-        .await?;
-
-    let mut res = no_store_json(
-        StatusCode::CREATED,
-        AuthResponse {
-            user: issued.user,
-            csrf: issued.csrf,
-        },
-    );
-    let cookie = build_session_cookie(Some(&issued.token), state.config.secure_cookies);
-    if let Ok(val) = HeaderValue::from_str(&cookie) {
-        res.headers_mut().insert(header::SET_COOKIE, val);
-    }
-    Ok(res)
-}
-
-async fn auth_login(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
-    StrictJson(input): StrictJson<LoginInput>,
-) -> Result<Response, AppError> {
-    let old_token = extract_cookie_token(&headers);
-    let remote = remote_key(&headers, addr.map(|Extension(a)| a.0));
-    let issued = state
-        .service
-        .login(&remote, input, old_token.as_deref())
-        .await?;
-
-    let mut res = no_store_json(
-        StatusCode::OK,
-        AuthResponse {
-            user: issued.user,
-            csrf: issued.csrf,
-        },
-    );
-    let cookie = build_session_cookie(Some(&issued.token), state.config.secure_cookies);
-    if let Ok(val) = HeaderValue::from_str(&cookie) {
-        res.headers_mut().insert(header::SET_COOKIE, val);
-    }
-    Ok(res)
-}
-
-async fn auth_logout(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-) -> Result<Response, AppError> {
-    let (_, raw_token) = require_authenticated(&state, &headers, true).await?;
-    state.service.logout(raw_token.as_deref()).await?;
-
-    let mut res = no_store_json(StatusCode::OK, OkResponse { ok: true });
-    let cookie = build_session_cookie(None, state.config.secure_cookies);
-    if let Ok(val) = HeaderValue::from_str(&cookie) {
-        res.headers_mut().insert(header::SET_COOKIE, val);
-    }
-    Ok(res)
-}
-
-async fn bootstrap(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-) -> Result<Response, AppError> {
-    let (session, _) = require_authenticated(&state, &headers, false).await?;
-    let payload = state
-        .service
-        .bootstrap(crate::models::PublicUser {
-            id: session.user_id,
-            email: session.email,
-            created_at: None,
-        })
-        .await?;
+async fn bootstrap(State(state): State<HttpState>) -> Result<Response, AppError> {
+    let payload = state.service.bootstrap().await?;
     Ok(no_store_json(StatusCode::OK, payload))
 }
 
@@ -417,10 +253,8 @@ struct SearchQuery {
 
 async fn search(
     State(state): State<HttpState>,
-    headers: HeaderMap,
     Query(query): Query<SearchQuery>,
 ) -> Result<Response, AppError> {
-    let _ = require_authenticated(&state, &headers, false).await?;
     let results = state
         .service
         .search_catalog(query.q.as_deref().unwrap_or(""))
@@ -428,97 +262,64 @@ async fn search(
     Ok(no_store_json(StatusCode::OK, results))
 }
 
-async fn history(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-) -> Result<Response, AppError> {
-    let (session, _) = require_authenticated(&state, &headers, false).await?;
-    let results = state.service.history(&session.user_id).await?;
+async fn history(State(state): State<HttpState>) -> Result<Response, AppError> {
+    let results = state.service.history().await?;
     Ok(no_store_json(StatusCode::OK, results))
 }
 
-async fn export(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-) -> Result<Response, AppError> {
-    let (session, _) = require_authenticated(&state, &headers, false).await?;
-    let payload = state
-        .service
-        .export(crate::models::PublicUser {
-            id: session.user_id,
-            email: session.email,
-            created_at: None,
-        })
-        .await?;
+async fn export(State(state): State<HttpState>) -> Result<Response, AppError> {
+    let payload = state.service.export().await?;
     Ok(no_store_json(StatusCode::OK, payload))
 }
 
 async fn patch_profile(
     State(state): State<HttpState>,
-    headers: HeaderMap,
     StrictJson(patch): StrictJson<ProfilePatch>,
 ) -> Result<Response, AppError> {
-    let (session, _) = require_authenticated(&state, &headers, true).await?;
-    let profile = state
-        .service
-        .patch_profile(&session.user_id, patch)
-        .await?;
+    let profile = state.service.patch_profile(patch).await?;
     Ok(no_store_json(StatusCode::OK, profile))
 }
 
 async fn toggle_saved(
     State(state): State<HttpState>,
-    headers: HeaderMap,
     StrictJson(input): StrictJson<ItemIdInput>,
 ) -> Result<Response, AppError> {
-    let (session, _) = require_authenticated(&state, &headers, true).await?;
-    let profile = state
-        .service
-        .toggle_saved(&session.user_id, &input.id)
-        .await?;
+    let profile = state.service.toggle_saved(&input.id).await?;
     Ok(no_store_json(StatusCode::OK, profile))
 }
 
 async fn toggle_seen(
     State(state): State<HttpState>,
-    headers: HeaderMap,
     StrictJson(input): StrictJson<ItemIdInput>,
 ) -> Result<Response, AppError> {
-    let (session, _) = require_authenticated(&state, &headers, true).await?;
-    let profile = state
-        .service
-        .toggle_seen(&session.user_id, &input.id)
-        .await?;
+    let profile = state.service.toggle_seen(&input.id).await?;
     Ok(no_store_json(StatusCode::OK, profile))
 }
 
 async fn rate_item(
     State(state): State<HttpState>,
-    headers: HeaderMap,
     StrictJson(input): StrictJson<RateInput>,
 ) -> Result<Response, AppError> {
-    let (session, _) = require_authenticated(&state, &headers, true).await?;
-    let profile = state
-        .service
-        .rate_item(&session.user_id, &input.id, input.rating)
-        .await?;
+    let profile = state.service.rate_item(&input.id, input.rating).await?;
     Ok(no_store_json(StatusCode::OK, profile))
 }
 
 async fn recommend(
     State(state): State<HttpState>,
-    headers: HeaderMap,
     StrictJson(input): StrictJson<RawRecommendInput>,
 ) -> Result<Response, AppError> {
-    let (session, _) = require_authenticated(&state, &headers, true).await?;
-    let response = state
-        .service
-        .recommend_for_user(&session.user_id, input)
-        .await?;
+    let response = state.service.recommend(input).await?;
     Ok(no_store_json(StatusCode::OK, response))
 }
 
-async fn api_not_found(State(state): State<HttpState>, headers: HeaderMap) -> Result<Response, AppError> {
-    let _ = require_authenticated(&state, &headers, false).await?;
-    Err(AppError::NotFound)
+async fn import_anilist(
+    State(state): State<HttpState>,
+    StrictJson(input): StrictJson<AniListImportInput>,
+) -> Result<Response, AppError> {
+    let response = state.service.import_anilist(&input.username).await?;
+    Ok(no_store_json(StatusCode::OK, response))
+}
+
+async fn api_not_found() -> AppError {
+    AppError::NotFound
 }
